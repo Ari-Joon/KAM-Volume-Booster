@@ -44,6 +44,77 @@
   }
 
   /**
+   * Surviving an extension reload or update.
+   *
+   * When the extension reloads, every copy of this script already in a page is
+   * cut off from it: chrome.runtime.id goes undefined and messages stop
+   * arriving. The audio graph that copy built keeps running, boost and all,
+   * and a media element can only ever feed one graph, so a fresh copy can't
+   * build a replacement. Chrome also gives the fresh copy a new isolated
+   * world, so it can't reach the old one's variables either.
+   *
+   * The one thing both can reach is the DOM. So the copy that owns the graph
+   * answers a DOM event once it has been orphaned, and a fresh copy that gets
+   * an answer becomes a relay: it passes the popup's messages on instead of
+   * starting its own engine. Up to 1.3.0 there was no handover, which left the
+   * tab boosted with a popup that couldn't see the boost or turn it off.
+   *
+   * The page can see and send these events too. That is why a copy only
+   * answers while orphaned (a live one is driven by extension messages alone)
+   * and why a requested level is clamped: the most a page can do is change the
+   * boost on its own audio in a tab the user was already boosting.
+   */
+  const ASK = "kam-volume-booster:ask";
+  const ANSWER = "kam-volume-booster:answer";
+
+  const alive = () => {
+    try {
+      return Boolean(chrome.runtime?.id);
+    } catch (_) {
+      return false;
+    }
+  };
+
+  /**
+   * Ask an orphaned copy in this frame for its state, optionally setting its
+   * gain first. dispatchEvent is synchronous, so the answer is in hand by the
+   * time it returns. Null when nothing answered.
+   * @param {{set?: number}} request
+   * @returns {{gain: number, found: object}|null}
+   */
+  function askOrphan(request) {
+    let answer = null;
+    const onAnswer = (event) => {
+      try {
+        answer = JSON.parse(event.detail);
+      } catch (_) {}
+    };
+    document.addEventListener(ANSWER, onAnswer);
+    document.dispatchEvent(new CustomEvent(ASK, { detail: JSON.stringify(request) }));
+    document.removeEventListener(ANSWER, onAnswer);
+    return answer;
+  }
+
+  if (askOrphan({})) {
+    const reply = (answer) => ({
+      ok: true,
+      relayed: true,
+      gain: Number.isFinite(answer?.gain) ? answer.gain : 1,
+      found: answer?.found || null,
+    });
+    chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+      if (msg?.type === "SET_GAIN") {
+        sendResponse(reply(askOrphan({ set: msg.value })));
+      } else if (msg?.type === "GET_GAIN") {
+        sendResponse(reply(askOrphan({})));
+      }
+      return true;
+    });
+    window.__volumeBooster = { relay: true };
+    return;
+  }
+
+  /**
    * Audio tuning constants. Adjust to A/B audio character.
    *   SHAPER_KNEE        level (linear, 1.0 = 0 dBFS) below which the soft
    *                      clipper is a straight wire. 0.7 is about -3 dBFS:
@@ -579,6 +650,28 @@
   }
 
   window.__volumeBooster = { setGain, getGain: () => currentGain };
+
+  // The orphan's half of the handover described at the top of this file.
+  document.addEventListener(ASK, (event) => {
+    if (alive()) return;
+    let request;
+    try {
+      request = JSON.parse(event.detail);
+    } catch (_) {
+      return;
+    }
+    if (Number.isFinite(request?.set)) {
+      userHasSetGain = true;
+      setGain(Math.min(MAX_MULTIPLIER, Math.max(1, request.set)), {
+        userInitiated: true,
+      });
+    }
+    document.dispatchEvent(
+      new CustomEvent(ANSWER, {
+        detail: JSON.stringify({ gain: currentGain, found: { ...found } }),
+      })
+    );
+  });
 
   /**
    * Capture-phase "play" listener, light DOM only. Media events are not

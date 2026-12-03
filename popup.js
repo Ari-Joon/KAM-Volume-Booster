@@ -8,7 +8,14 @@
  *
  * Boosts are remembered per origin in chrome.storage.local, so a site keeps its
  * preferred level across reloads and browser restarts. The content script picks
- * that value up on load; the popup only reads it back to show current state.
+ * that value up on load.
+ *
+ * The popup shows what the tab is actually doing, which it gets by asking the
+ * frames, not by reading storage. The two can disagree: a local file has no
+ * storage key, the popup can be closed before a save lands, and another tab on
+ * the same site can change the saved level. Up to 1.3.0 the popup trusted
+ * storage, so a boosted tab could open showing 100% with a button that did
+ * nothing.
  *
  * The status line reports what the frames actually did (see summarize), not
  * what was requested — a boost the browser refused to apply must not be
@@ -39,6 +46,15 @@ let pageUrl = "";
 
 /** Last level actually applied, so an invalid entry can be reverted to it. */
 let appliedPercent = MIN_PERCENT;
+
+/** Counts apply() calls, so init can tell the user acted while it was waiting. */
+let applyCount = 0;
+
+/**
+ * True when the tab is still boosted by the previous version of the extension
+ * and nothing here can reach it. The button then reloads the page instead.
+ */
+let needsReload = false;
 
 /**
  * chrome.storage.local key for the active tab's origin, or null when the page
@@ -135,6 +151,27 @@ function summarize(responses) {
 }
 
 /**
+ * The level the tab is really playing at: the highest gain any frame reports,
+ * as a percent. Null when no frame answered.
+ * @param {object[]} responses
+ * @returns {number|null}
+ */
+function livePercent(responses) {
+  let max = 0;
+  for (const res of responses) {
+    if (Number.isFinite(res?.gain)) max = Math.max(max, res.gain);
+  }
+  return max > 0 ? clamp(max * 100) : null;
+}
+
+/** True when some frame is playing at a different level than `percent`. */
+function outOfStep(responses, percent) {
+  return responses.some(
+    (res) => Number.isFinite(res?.gain) && clamp(res.gain * 100) !== percent
+  );
+}
+
+/**
  * Turn the summary into an honest status line.
  *
  * "wired" is the only outcome that means audio is genuinely being boosted.
@@ -222,13 +259,22 @@ async function updateBadge(percent) {
 async function apply(percent) {
   percent = clamp(percent);
   appliedPercent = percent;
+  applyCount++;
   reflect(percent);
   if (!tabId) return;
 
+  // Save before talking to the page. Both calls are issued right here, so they
+  // complete even if the popup closes a moment later. 1.3.0 saved after the
+  // page had answered, and a popup closed in that gap left the tab at one
+  // level and the saved value at another.
+  const saved = persist(percent).then(() => null, (err) => err);
+  const badged = updateBadge(percent);
+
   try {
     const responses = await sendToTab({ type: "SET_GAIN", value: percent / 100 });
-    await persist(percent);
-    await updateBadge(percent);
+    const saveError = await saved;
+    if (saveError) throw saveError;
+    await badged;
     const { msg, error } = statusFor(percent, responses);
     setStatus(msg, error);
   } catch (err) {
@@ -264,7 +310,14 @@ percentInput.addEventListener("keydown", (e) => {
 });
 
 toggleBtn.addEventListener("click", () => {
-  if (appliedPercent <= MIN_PERCENT) return; // already off; nothing to send
+  if (needsReload) {
+    chrome.tabs.reload(tabId);
+    window.close();
+    return;
+  }
+  // Always sent, even when the popup already shows 100%. Off has to work when
+  // the popup is wrong about the tab, and at 100% the content script builds
+  // nothing, so a redundant press costs nothing.
   apply(MIN_PERCENT);
 });
 
@@ -297,21 +350,70 @@ toggleBtn.addEventListener("click", () => {
   const origin = KAM_VB.originOf(url);
   storageKey = origin ? KAM_VB.storageKey(origin) : null;
 
-  let percent = MIN_PERCENT;
+  let stored = MIN_PERCENT;
   if (storageKey) {
-    const stored = await chrome.storage.local.get(storageKey);
-    percent = stored[storageKey] ?? MIN_PERCENT;
+    const items = await chrome.storage.local.get(storageKey);
+    stored = clamp(Number(items[storageKey] ?? MIN_PERCENT));
   }
 
-  appliedPercent = percent;
-  reflect(percent);
+  // Show the remembered level straight away, then check it against the tab.
+  appliedPercent = stored;
+  reflect(stored);
 
-  // Off: the "Boost Off" button already says so, so the status line stays empty.
-  if (percent <= MIN_PERCENT) return;
+  const started = applyCount;
+  let responses = await sendToTab({ type: "GET_GAIN" });
+  if (applyCount !== started) return; // the user already moved a control
 
-  // A boost is already running from a previous session. Ask the frames how it's
-  // actually going rather than asserting it worked.
-  const responses = await sendToTab({ type: "GET_GAIN" });
-  const { msg, error } = statusFor(percent, responses);
+  // A tab the previous version was boosting when the extension updated. If a
+  // frame took over the old audio graph (relayed), everything works as usual.
+  // If none did, the old copy is from before 1.3.1 and can't be reached: say
+  // so and offer the reload, since every other control here would do nothing.
+  let held;
+  try {
+    held = (await chrome.storage.session.get(KAM_VB.HELD_KEY))[KAM_VB.HELD_KEY]?.[tabId];
+  } catch (_) {}
+  if (held > MIN_PERCENT && !responses.some((res) => res?.relayed)) {
+    needsReload = true;
+    appliedPercent = clamp(held);
+    reflect(appliedPercent);
+    slider.disabled = true;
+    percentInput.disabled = true;
+    toggleBtn.textContent = "Reload page";
+    toggleBtn.classList.remove("is-off");
+    setStatus("The extension updated while this tab was open. Reload the page to change its volume.", true);
+    return;
+  }
+
+  const live = livePercent(responses);
+
+  if (live !== null && live > MIN_PERCENT) {
+    // The tab is boosted, so that is what the popup shows, whatever storage
+    // says. Nothing is saved here: opening the popup must not change what the
+    // site remembers.
+    appliedPercent = live;
+    reflect(live);
+    updateBadge(live);
+    if (outOfStep(responses, live)) {
+      // A frame that loaded after the boost was set; bring it along.
+      responses = await sendToTab({ type: "SET_GAIN", value: live / 100 });
+      if (applyCount !== started) return;
+    }
+    const { msg, error } = statusFor(live, responses);
+    setStatus(msg, error);
+    return;
+  }
+
+  // The tab is at 100%. With nothing remembered there is nothing to say: the
+  // "Boost Off" button already covers it.
+  if (stored <= MIN_PERCENT) return;
+
+  // The site has a remembered boost this tab isn't playing at yet (it was set
+  // in another tab, or the page was open before the extension loaded). Apply
+  // it, so the level on screen is the level you hear.
+  if (responses.length > 0) {
+    responses = await sendToTab({ type: "SET_GAIN", value: stored / 100 });
+    if (applyCount !== started) return;
+  }
+  const { msg, error } = statusFor(stored, responses);
   setStatus(msg, error);
 })();
