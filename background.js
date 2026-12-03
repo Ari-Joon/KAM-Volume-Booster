@@ -20,7 +20,15 @@
  * per-tab badge has to be set from here because Chrome keeps it across
  * navigations — something must clear it when you leave a boosted site.
  *
- * The worker holds no state, so MV3 is free to evict it between events.
+ * 3. After an update, note which open tabs the previous version was boosting.
+ *    From 1.3.1 a new copy of the content script takes over the old one's
+ *    audio graph (see content.js), but 1.2.0 and 1.3.0 have no handover: their
+ *    tabs stay boosted and can't be reached until the page is reloaded. The
+ *    popup reads this note so it can say that and offer the reload, instead of
+ *    showing controls that do nothing.
+ *
+ * The worker holds no state of its own, so MV3 is free to evict it between
+ * events. The note in job 3 lives in chrome.storage.session.
  */
 
 importScripts("config.js");
@@ -71,10 +79,49 @@ async function showRememberedBoost(tabId, url) {
   }
 }
 
+/** Drop a tab from the "held by the previous version" note. */
+async function releaseTab(tabId) {
+  try {
+    const { [KAM_VB.HELD_KEY]: held } = await chrome.storage.session.get(KAM_VB.HELD_KEY);
+    if (!held || !(tabId in held)) return;
+    delete held[tabId];
+    await chrome.storage.session.set({ [KAM_VB.HELD_KEY]: held });
+  } catch (_) {
+    /* the note is advisory; never let it break the badge */
+  }
+}
+
 // "loading" fires once per page load, including reloads, which is exactly
 // when the content script re-reads storage. Other updates (title, favicon,
-// "complete") are ignored.
+// "complete") are ignored. A page load also replaces whatever old copy of the
+// content script the tab was holding.
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
-  if (changeInfo.status !== "loading" || !tab.url) return;
-  showRememberedBoost(tabId, tab.url);
+  if (changeInfo.status !== "loading") return;
+  releaseTab(tabId);
+  if (tab.url) showRememberedBoost(tabId, tab.url);
+});
+
+chrome.tabs.onRemoved.addListener(releaseTab);
+
+// An update wipes every badge and orphans the content script in every open
+// tab. Put the badges back, and note which tabs were being boosted.
+chrome.runtime.onInstalled.addListener(async ({ reason }) => {
+  if (reason !== "update") return;
+  try {
+    const [tabs, items] = await Promise.all([
+      chrome.tabs.query({}),
+      chrome.storage.local.get(null),
+    ]);
+    const held = {};
+    for (const tab of tabs) {
+      const origin = KAM_VB.originOf(tab.url);
+      const percent = origin ? items[KAM_VB.storageKey(origin)] : undefined;
+      if (!(percent > KAM_VB.MIN_PERCENT)) continue;
+      held[tab.id] = percent;
+      showRememberedBoost(tab.id, tab.url);
+    }
+    await chrome.storage.session.set({ [KAM_VB.HELD_KEY]: held });
+  } catch (_) {
+    /* advisory only */
+  }
 });

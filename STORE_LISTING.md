@@ -42,6 +42,10 @@ BUILT FOR STUDYING
 • Set an exact percentage by typing it, not just by dragging
 • The toolbar icon shows each site's boost level, so you know a page will be
   loud before it plays
+• The popup shows the level the tab is really playing at, and Turn Off always
+  works
+• Keeps control of a tab that's already playing when the extension updates, so
+  you don't have to reload the page mid-lecture
 
 It's just as useful for badly mastered uploads and conference calls mixed too
 low, but quiet coursework is the case it was built and tuned for.
@@ -69,7 +73,7 @@ pretending it worked.
 PRIVACY
 
 No data collection. No analytics. No network requests. Nothing leaves your
-device. The only thing stored is a number per website — the boost level you
+device. The only thing saved is a number per website — the boost level you
 picked — kept locally on your computer.
 
 Open source: https://github.com/Ari-Joon/KAM-Volume-Booster
@@ -133,13 +137,17 @@ the user selected for that origin (for example, 250 for youtube.com). This is
 what allows a site to keep its preferred volume after a page reload or a browser
 restart. Setting a site back to 100% deletes its entry.
 
+chrome.storage.session briefly holds one more thing: after the extension
+updates, the tab IDs and boost levels of tabs that were being boosted at that
+moment, so the popup can tell the user such a tab needs a reload. It contains
+no URLs and is cleared when the browser closes.
+
 No other data is stored, and nothing is transmitted anywhere.
 ```
 
 **`tabs`**
 ```
-The tabs permission is used to read the active tab's ID and URL for three
-purposes.
+The tabs permission is used to read tab IDs and URLs for three purposes.
 
 First, to identify which tab the popup is controlling, and to derive the origin
 under which the user's chosen boost level is saved.
@@ -147,7 +155,8 @@ under which the user's chosen boost level is saved.
 Second, to show the boost level remembered for a site as a badge on the
 toolbar icon when a tab loads that site. Boosts restore automatically, so the
 badge is how the user knows a page is about to play louder than normal. This
-uses the tab's URL only to look up the saved level for its origin.
+uses the tab's URL only to look up the saved level for its origin. The same
+lookup runs once across open tabs after an update, to restore their badges.
 
 Third, to recognise pages where boosting is impossible (chrome:// pages, the
 Chrome Web Store, view-source:) so the popup can display "Unavailable here"
@@ -210,6 +219,33 @@ GitHub search:
 ```
 chrome-extension  manifest-v3  web-audio-api  volume-booster  audio-processing
 javascript  accessibility  dsp  built-with-ai
+```
+
+**Release notes** for the `v1.3.1` tag:
+
+```
+One bug fix, found by using it.
+
+- If the extension updated or was reloaded while a boosted tab was open, the
+  tab stayed boosted but the popup showed 100% and Turn Off did nothing. The
+  only way out was reloading the page. From this version the new copy of the
+  extension takes over the audio that's already playing, so the popup shows
+  the real level and every control works.
+- Tabs that were boosted by 1.2.0 or 1.3.0 at the moment of updating can't be
+  taken over, because those versions have no handover. The popup now says so
+  and gives you a Reload page button. After that one reload it won't come up
+  again.
+- The popup now shows what the tab is actually playing at, not the saved
+  value. They could differ on local files, or when another tab on the same
+  site changed the level.
+- Turn Off always sends, even when the popup already reads 100%.
+- Your level is saved before the page is contacted, so closing the popup
+  quickly can't leave the tab and the saved level out of step.
+
+No change to the audio chain or its latency.
+
+Install: download the zip below, unzip it, then chrome://extensions →
+Developer mode → Load unpacked.
 ```
 
 **Release notes** for the `v1.3.0` tag:
@@ -280,5 +316,7 @@ Developer mode → Load unpacked.
 
 - [ ] Bump `version` in `manifest.json` (the Web Store rejects re-uploads of an
       existing version number).
+- [ ] Run `node tools/smoke-test.mjs .` and the upgrade form against the
+      previous release (`--upgrade-from <unzipped previous version>`).
 - [ ] Rebuild the package after any change.
 - [ ] Load the zip's contents unpacked once and re-test before uploading.

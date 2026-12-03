@@ -36,6 +36,13 @@ globalThis.KAM_VB = globalThis.KAM_VB || {
   STORAGE_PREFIX: "boost:",
 
   /**
+   * chrome.storage.session key for the tabs a previous version of the
+   * extension was boosting when it was updated: { [tabId]: percent }. Written
+   * by the service worker, read by the popup. See background.js.
+   */
+  HELD_KEY: "heldByPreviousVersion",
+
+  /**
    * Storage key for an origin's remembered boost.
    * @param {string} origin  e.g. "https://www.youtube.com"
    * @returns {string}

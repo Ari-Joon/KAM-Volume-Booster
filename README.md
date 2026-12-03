@@ -172,6 +172,13 @@ can't be reversed. The popup reports it and a reload fixes it. Media whose
 source isn't known yet is held back until it is, which avoids this in the
 common case.
 
+**Tabs boosted by 1.2.0 or 1.3.0 need one reload after updating.** An update
+cuts the old content script off from the extension while its audio graph keeps
+boosting. From 1.3.1 the new script takes that graph over (see the architecture
+notes), but the two older versions have no way to hand it over. The popup shows
+the level the tab is still playing at and a "Reload page" button in place of
+controls that would do nothing.
+
 ---
 
 ## Approaches deliberately rejected
@@ -208,6 +215,7 @@ Recorded so they don't get re-litigated:
 | `background.js` | Keeps the toolbar badge in step on page load; resolves a sandboxed frame's tab origin |
 | `popup.*` | UI |
 | `tools/ab-compare.html` | A/B listening test of the 1.2.0 and 1.3.0 audio chains, with built-in measurements. Open it directly in Chrome; it isn't part of the extension package. |
+| `tools/smoke-test.mjs` | Loads the extension into real Chrome and drives the popup, worker and content script against a local page, including an update underneath a boosted tab. `node tools/smoke-test.mjs .` Not part of the package. |
 
 **Shared config.** `config.js` is loaded by the popup (`<script>`), the content
 script (manifest, before `content.js`) and the worker (`importScripts`). The
@@ -236,6 +244,27 @@ trade buys a visible warning that a page is about to be loud.
 them across frames. A frame that found nothing therefore can't mask a frame that
 succeeded, and a popup that reached no frames at all says so rather than
 claiming to wait for audio.
+
+**The popup shows the tab, not the saved value.** On opening it asks the frames
+what gain they're running at and displays that. Storage is only what a site
+should come back at next time. The two can differ: a local file has nothing
+saved, another tab on the same site can change the saved level, and a popup
+closed mid-change used to leave them apart (the save now goes first). "Turn
+Off" is always sent, even when the popup already reads 100%.
+
+**Surviving an update.** Reloading or updating the extension orphans every
+content script already in a page: `chrome.runtime` goes dead, but the script's
+audio graph keeps running, and a media element can only ever feed one graph.
+Chrome also puts the replacement script in a fresh isolated world, so it can't
+reach the old one's variables. What both can reach is the DOM, so an orphaned
+script answers a DOM event with its gain and tallies, and a new script that
+gets an answer relays the popup's messages to it instead of starting a second
+engine. The page can see and send those events too. So a script only answers
+once orphaned, the level it accepts is clamped to the normal range, and the
+most a page can learn is the boost level on its own tab. For orphans too old to
+answer, the worker notes at update time which open tabs had a saved boost
+(`chrome.storage.session`, tab ID and level, gone when the browser closes) and
+the popup offers a reload.
 
 ---
 
@@ -290,6 +319,13 @@ for them at all, and players that render their video late were being missed
 completely. Both are fixed and both have numbers now. Same lesson as the latency
 one: if it isn't measured it's a guess, including when you're the one who wrote
 it.
+
+1.3.1 came from using it. A tab stayed boosted while the popup showed 100% with
+a button that did nothing, and it reproduced by reloading the extension
+underneath an open, boosted tab. The first fix assumed the new content script shared a JavaScript world with the
+old one. Running it in real Chrome showed two separate worlds, both alive, and
+the fix doing nothing at all. That test is in `tools/smoke-test.mjs` now and
+covers the update from 1.2.0, from 1.3.0 and from 1.3.1 itself.
 
 ## Privacy
 
