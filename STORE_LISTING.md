@@ -42,6 +42,10 @@ BUILT FOR STUDYING
 • Set an exact percentage by typing it, not just by dragging
 • The toolbar icon shows each site's boost level, so you know a page will be
   loud before it plays
+• The popup shows the level the tab is really playing at, and Turn Off always
+  works
+• Keeps control of a tab that's already playing when the extension updates, so
+  you don't have to reload the page mid-lecture
 
 It's just as useful for badly mastered uploads and conference calls mixed too
 low, but quiet coursework is the case it was built and tuned for.
@@ -69,7 +73,7 @@ pretending it worked.
 PRIVACY
 
 No data collection. No analytics. No network requests. Nothing leaves your
-device. The only thing stored is a number per website — the boost level you
+device. The only thing saved is a number per website — the boost level you
 picked — kept locally on your computer.
 
 Open source: https://github.com/Ari-Joon/KAM-Volume-Booster
